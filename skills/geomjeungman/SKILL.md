@@ -112,7 +112,7 @@ python3 "$SKILL_DIR/scripts/finish.py" "$RESULT_DIR/report.json"
 
 ## 6. 검증 브리핑 영상 생성 및 관제탑 열기
 
-`finish.py` 실행 후, `references/briefing-format.md` 규격에 맞춰 `$RESULT_DIR/briefing.json`을 작성하고 **반드시 검증 브리핑 영상(`$RESULT_DIR/briefing.mp4`)을 생성해 사용자에게 전달한다.** 브리핑 영상에는 실제 화면과 빨간 문제 박스 표시, 현업 표준 출처(The Component Gallery, Apple HIG, Material Design 3, Laws of UX, NN/g, Inspicado)의 공식 키워드, 레퍼런스 사례, 다음에 바로 쓸 한 줄 지시어, 그리고 **이번 작업의 총 토큰 소모량·원인·스크립트화 후보**를 항상 포함한다.
+`finish.py` 실행 후, `references/briefing-format.md` 규격에 맞춰 `$RESULT_DIR/briefing.json`을 작성하고 **반드시 검증 브리핑 영상(`$RESULT_DIR/briefing.mp4`, 16:9 HyperFrames + `edge-tts`)과 동반 문서(`$RESULT_DIR/briefing.md`)를 생성해 사용자에게 전달한다.** 브리핑 영상에는 실제 화면 스포트라이트 하이라이트, 현업 표준 출처(The Component Gallery, Apple HIG, Material Design 3, Laws of UX, NN/g, Inspicado)의 공식 키워드, 레퍼런스 사례, 그리고 **이번 작업의 총 토큰 소모량·원인·스크립트화 후보**를 항상 포함한다. (복붙용 한 줄 지시어 전문은 `briefing.md`에 자동 저장된다.)
 
 ```bash
 python3 "$SKILL_DIR/scripts/briefing_video.py" "$RESULT_DIR/briefing.json"

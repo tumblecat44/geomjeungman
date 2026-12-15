@@ -1,386 +1,66 @@
 #!/usr/bin/env python3
 import argparse
+import html
 import json
 from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+import urllib.request
 
-from PIL import Image, ImageDraw, ImageFont
-
-
-WIDTH = 1920
-HEIGHT = 1080
-
-BG = (11, 18, 32)
-CARD_BG = (19, 28, 49)
-CARD_BORDER = (36, 50, 78)
-EMERALD_BG = (14, 41, 35)
-EMERALD_BORDER = (16, 185, 129)
-TEXT_PRIMARY = (248, 250, 252)
-TEXT_BODY = (226, 232, 240)
-TEXT_MUTED = (148, 163, 184)
-ACCENT_RED = (239, 68, 68)
-ACCENT_BLUE = (59, 130, 246)
-ACCENT_AMBER = (245, 158, 11)
-ACCENT_GREEN = (16, 185, 129)
-PHONE_BEZEL = (30, 41, 59)
+from preview import screenshot_size
 
 
-def find_fonts(start_dir):
-    candidates = []
+GSAP_URL = "https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"
+
+
+def find_edge_tts():
+    found = shutil.which("edge-tts")
+    if found:
+        return found
+    local = Path.home() / ".local" / "bin" / "edge-tts"
+    return str(local) if local.is_file() else None
+
+
+def find_hyperframes_cmd():
+    cache_root = Path("/private/tmp/.npm-cache/_npx")
+    if cache_root.is_dir():
+        for candidate in cache_root.glob("*/node_modules/hyperframes/bin/hyperframes.mjs"):
+            if candidate.is_file() and shutil.which("node"):
+                return [shutil.which("node"), str(candidate)]
+    npx = shutil.which("npx")
+    if npx:
+        return [npx, "--yes", "hyperframes"]
+    raise RuntimeError("hyperframes 실행을 위해 Node.js / npx가 필요합니다.")
+
+
+def ensure_gsap(dest_path):
+    cache_file = Path.home() / ".cache" / "geomjeungman" / "gsap.min.js"
+    if not cache_file.is_file():
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        urllib.request.urlretrieve(GSAP_URL, cache_file)
+    shutil.copyfile(cache_file, dest_path)
+
+
+def copy_fonts(start_dir, fonts_dir):
+    fonts_dir.mkdir(parents=True, exist_ok=True)
     for base in [start_dir, *start_dir.parents, Path.cwd(), *Path.cwd().parents]:
-        for rel in [
-            "app/assets/fonts/pretendard",
-            "assets/fonts/pretendard",
-            "fonts/pretendard",
-        ]:
+        for rel in ["app/assets/fonts/pretendard", "assets/fonts/pretendard", "fonts/pretendard"]:
             folder = base / rel
-            if folder.is_dir():
-                candidates.append(folder)
-
-    for folder in candidates:
-        reg = folder / "Pretendard-Regular.ttf"
-        med = folder / "Pretendard-Medium.ttf"
-        bold = folder / "Pretendard-Bold.ttf"
-        if reg.is_file() and bold.is_file():
-            return {
-                "regular": str(reg),
-                "medium": str(med if med.is_file() else reg),
-                "bold": str(bold),
-                "index": 0,
-            }
-
-    ttc = Path("/System/Library/Fonts/AppleSDGothicNeo.ttc")
-    if ttc.is_file():
-        return {"regular": str(ttc), "medium": str(ttc), "bold": str(ttc), "index": 0, "bold_index": 6}
-
-    fallback = Path("/System/Library/Fonts/Supplemental/AppleGothic.ttf")
-    if fallback.is_file():
-        return {"regular": str(fallback), "medium": str(fallback), "bold": str(fallback), "index": 0}
-
-    raise RuntimeError("한국어 폰트를 찾을 수 없습니다. Pretendard 또는 AppleSDGothicNeo 폰트가 필요합니다.")
-
-
-def load_font(fonts, weight, size):
-    path = fonts.get(weight, fonts["regular"])
-    index = fonts.get("bold_index", 0) if weight == "bold" and "bold_index" in fonts else fonts.get("index", 0)
-    try:
-        return ImageFont.truetype(path, size=size, index=index)
-    except OSError:
-        return ImageFont.truetype(path, size=size)
-
-
-def wrap_text(draw, text, font, max_width):
-    lines = []
-    for raw_para in (text or "").splitlines() or [""]:
-        if not raw_para.strip():
-            lines.append("")
-            continue
-        current = ""
-        for ch in raw_para:
-            candidate = current + ch
-            if draw.textlength(candidate, font=font) <= max_width:
-                current = candidate
-            else:
-                if current:
-                    lines.append(current.rstrip())
-                    current = ch.lstrip()
-                else:
-                    lines.append(ch)
-                    current = ""
-        if current:
-            lines.append(current.rstrip())
-    return lines
-
-
-def draw_wrapped(draw, xy, text, font, fill, max_width, line_gap=8, max_lines=None):
-    x, y = xy
-    lines = wrap_text(draw, text, font, max_width)
-    if max_lines and len(lines) > max_lines:
-        lines = lines[:max_lines]
-        if lines[-1]:
-            lines[-1] = lines[-1][:-1] + "…"
-    bbox = font.getbbox("가Ag")
-    line_height = (bbox[3] - bbox[1]) + line_gap
-    for index, line in enumerate(lines):
-        draw.text((x, y + index * line_height), line, font=font, fill=fill)
-    return y + len(lines) * line_height
-
-
-def measure_wrapped_height(draw, text, font, max_width, line_gap=8):
-    lines = wrap_text(draw, text, font, max_width)
-    bbox = font.getbbox("가Ag")
-    line_height = (bbox[3] - bbox[1]) + line_gap
-    return len(lines) * line_height
-
-
-def draw_pill(draw, xy, text, font, bg_color, fg_color, pad_x=18, pad_y=8):
-    x, y = xy
-    tw = draw.textlength(text, font=font)
-    bbox = font.getbbox("가Ag")
-    th = bbox[3] - bbox[1]
-    w = int(tw + pad_x * 2)
-    h = int(th + pad_y * 2)
-    draw.rounded_rectangle([x, y, x + w, y + h], radius=h // 2, fill=bg_color)
-    draw.text((x + pad_x, y + pad_y - 2), text, font=font, fill=fg_color)
-    return w, h
-
-
-def resolve_image(base_dir, path_str):
-    p = Path(path_str)
-    if p.is_absolute() and p.is_file():
-        return p
-    rel = (base_dir / p).resolve()
-    if rel.is_file():
-        return rel
-    raise RuntimeError(f"슬라이드 스크린샷을 찾을 수 없습니다: {path_str}")
-
-
-def render_phone_with_boxes(canvas, base_dir, shot_path, boxes, frame_rect, fonts):
-    fx, fy, fw, fh = frame_rect
-    draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle([fx, fy, fx + fw, fy + fh], radius=44, fill=PHONE_BEZEL, outline=(51, 65, 85), width=3)
-
-    pad = 14
-    inner_x, inner_y = fx + pad, fy + pad
-    inner_w, inner_h = fw - pad * 2, fh - pad * 2
-
-    img = Image.open(resolve_image(base_dir, shot_path)).convert("RGBA")
-    orig_w, orig_h = img.size
-    scale = min(inner_w / orig_w, inner_h / orig_h)
-    disp_w, disp_h = int(orig_w * scale), int(orig_h * scale)
-    paste_x = inner_x + (inner_w - disp_w) // 2
-    paste_y = inner_y + (inner_h - disp_h) // 2
-
-    resized = img.resize((disp_w, disp_h), Image.Resampling.LANCZOS)
-    mask = Image.new("L", (disp_w, disp_h), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([0, 0, disp_w, disp_h], radius=32, fill=255)
-    canvas.paste(resized, (paste_x, paste_y), mask)
-
-    if boxes:
-        overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-        odraw = ImageDraw.Draw(overlay)
-        badge_font = load_font(fonts, "bold", 20)
-        for idx, box in enumerate(boxes, start=1):
-            bx, by, bw, bh = box
-            rx1 = paste_x + int(bx * scale)
-            ry1 = paste_y + int(by * scale)
-            rx2 = paste_x + int((bx + bw) * scale)
-            ry2 = paste_y + int((by + bh) * scale)
-            odraw.rounded_rectangle([rx1, ry1, rx2, ry2], radius=12, fill=(239, 68, 68, 42), outline=(239, 68, 68, 255), width=5)
-            badge_r = 16
-            cx = max(paste_x + badge_r, rx1 - 6)
-            cy = max(paste_y + badge_r, ry1 - 6)
-            odraw.ellipse([cx - badge_r, cy - badge_r, cx + badge_r, cy + badge_r], fill=(239, 68, 68, 255))
-            label = str(idx)
-            lw = odraw.textlength(label, font=badge_font)
-            odraw.text((cx - lw / 2, cy - 12), label, font=badge_font, fill=(255, 255, 255, 255))
-        canvas.alpha_composite(overlay)
-
-
-def draw_footer(draw, slide_num, total_slides, fonts):
-    f = load_font(fonts, "medium", 20)
-    draw.text((64, HEIGHT - 46), "검증맨 · 검증 브리핑 (빈 컨텍스트 UI/UX 리뷰)", font=f, fill=TEXT_MUTED)
-    counter = f"{slide_num} / {total_slides}"
-    cw = draw.textlength(counter, font=f)
-    draw.text((WIDTH - 64 - cw, HEIGHT - 46), counter, font=f, fill=TEXT_MUTED)
-
-
-def render_title_slide(slide, slide_num, total_slides, fonts):
-    canvas = Image.new("RGBA", (WIDTH, HEIGHT), (*BG, 255))
-    draw = ImageDraw.Draw(canvas)
-    pill_font = load_font(fonts, "bold", 22)
-    title_font = load_font(fonts, "bold", 58)
-    sub_font = load_font(fonts, "regular", 28)
-    card_title_font = load_font(fonts, "bold", 28)
-    card_body_font = load_font(fonts, "regular", 23)
-
-    draw_pill(draw, (80, 76), slide.get("badge", "검증 브리핑"), pill_font, (30, 58, 138), (147, 197, 253))
-    y = draw_wrapped(draw, (80, 146), slide.get("title", "검증 브리핑"), title_font, TEXT_PRIMARY, WIDTH - 160, line_gap=12)
-    y = draw_wrapped(draw, (80, y + 18), slide.get("subtitle", ""), sub_font, TEXT_MUTED, WIDTH - 160, line_gap=10)
-
-    items = slide.get("top_issues", [])[:3]
-    card_top = max(y + 54, 380)
-    card_w = (WIDTH - 160 - 48) // max(1, len(items))
-    card_h = 540
-    for idx, item in enumerate(items):
-        cx = 80 + idx * (card_w + 24)
-        draw.rounded_rectangle([cx, card_top, cx + card_w, card_top + card_h], radius=24, fill=CARD_BG, outline=CARD_BORDER, width=2)
-        draw_pill(draw, (cx + 28, card_top + 28), f"핵심 문제 {idx + 1}", pill_font, (127, 29, 29), (254, 202, 202))
-        iy = draw_wrapped(draw, (cx + 28, card_top + 96), item.get("title", ""), card_title_font, TEXT_PRIMARY, card_w - 56, line_gap=8)
-        draw_wrapped(draw, (cx + 28, iy + 20), item.get("detail", ""), card_body_font, TEXT_BODY, card_w - 56, line_gap=10)
-
-    draw_footer(draw, slide_num, total_slides, fonts)
-    return canvas.convert("RGB")
-
-
-def render_screen_slide(slide, base_dir, slide_num, total_slides, fonts):
-    canvas = Image.new("RGBA", (WIDTH, HEIGHT), (*BG, 255))
-    draw = ImageDraw.Draw(canvas)
-
-    render_phone_with_boxes(
-        canvas,
-        base_dir,
-        slide["screenshot"],
-        slide.get("boxes", []),
-        (64, 56, 480, 936),
-        fonts,
-    )
-    draw = ImageDraw.Draw(canvas)
-
-    rx = 592
-    rw = WIDTH - rx - 64
-    pill_font = load_font(fonts, "bold", 21)
-    head_font = load_font(fonts, "bold", 38)
-    label_font = load_font(fonts, "bold", 21)
-    body_font = load_font(fonts, "regular", 22)
-
-    pw, _ = draw_pill(draw, (rx, 56), slide.get("screen_label", "화면 점검"), pill_font, (127, 29, 29), (254, 202, 202))
-    if slide.get("category"):
-        draw_pill(draw, (rx + pw + 14, 56), slide["category"], pill_font, (30, 58, 138), (191, 219, 254))
-
-    y = draw_wrapped(draw, (rx, 118), slide.get("headline", ""), head_font, TEXT_PRIMARY, rw, line_gap=10, max_lines=2)
-    y += 22
-
-    blocks = [
-        ("적발된 문제", slide.get("problem", ""), ACCENT_RED, CARD_BG, CARD_BORDER),
-        ("현업 표준 키워드 · 원리", slide.get("keywords", ""), ACCENT_BLUE, CARD_BG, CARD_BORDER),
-        ("레퍼런스 사례", slide.get("reference", ""), ACCENT_AMBER, CARD_BG, CARD_BORDER),
-        ("다음에 바로 쓸 한 줄 지시어", slide.get("prompt", ""), ACCENT_GREEN, EMERALD_BG, EMERALD_BORDER),
-    ]
-
-    for title, text, accent, bg, border in blocks:
-        if not text:
-            continue
-        inner_w = rw - 52
-        th = measure_wrapped_height(draw, text, body_font, inner_w, line_gap=7)
-        box_h = max(92, 48 + th + 20)
-        if y + box_h > HEIGHT - 68:
-            box_h = max(78, HEIGHT - 68 - y)
-        draw.rounded_rectangle([rx, y, rx + rw, y + box_h], radius=18, fill=bg, outline=border, width=2)
-        draw.rounded_rectangle([rx, y + 12, rx + 7, y + box_h - 12], radius=3, fill=accent)
-        draw.text((rx + 26, y + 16), title, font=label_font, fill=accent)
-        draw_wrapped(draw, (rx + 26, y + 48), text, body_font, TEXT_BODY, inner_w, line_gap=7)
-        y += box_h + 16
-
-    draw_footer(draw, slide_num, total_slides, fonts)
-    return canvas.convert("RGB")
-
-
-def render_map_slide(slide, base_dir, slide_num, total_slides, fonts):
-    canvas = Image.new("RGBA", (WIDTH, HEIGHT), (*BG, 255))
-    draw = ImageDraw.Draw(canvas)
-    pill_font = load_font(fonts, "bold", 22)
-    head_font = load_font(fonts, "bold", 42)
-    cap_font = load_font(fonts, "bold", 22)
-    body_font = load_font(fonts, "regular", 23)
-
-    draw_pill(draw, (64, 56), slide.get("badge", "화면 맵 전체 점검"), pill_font, (30, 58, 138), (191, 219, 254))
-    y = draw_wrapped(draw, (64, 114), slide.get("headline", "화면 맵 흐름 점검"), head_font, TEXT_PRIMARY, WIDTH - 128, line_gap=8)
-
-    screens = slide.get("screens", [])[:4]
-    n = max(1, len(screens))
-    total_w = WIDTH - 128
-    gap = 42
-    frame_w = min(280, (total_w - gap * (n - 1)) // n)
-    frame_h = 540
-    start_x = (WIDTH - (frame_w * n + gap * (n - 1))) // 2
-    top_y = y + 26
-
-    for idx, item in enumerate(screens):
-        fx = start_x + idx * (frame_w + gap)
-        cap = item.get("label", "")
-        cw = draw.textlength(cap, font=cap_font)
-        draw.text((fx + (frame_w - cw) / 2, top_y), cap, font=cap_font, fill=TEXT_PRIMARY)
-        render_phone_with_boxes(canvas, base_dir, item["screenshot"], item.get("boxes", []), (fx, top_y + 36, frame_w, frame_h), fonts)
-        draw = ImageDraw.Draw(canvas)
-        if idx < n - 1:
-            arrow_x = fx + frame_w + gap // 2
-            arrow_y = top_y + 36 + frame_h // 2
-            draw.text((arrow_x - 10, arrow_y - 16), "→", font=load_font(fonts, "bold", 32), fill=ACCENT_AMBER)
-
-    notes_y = top_y + 36 + frame_h + 26
-    notes = slide.get("findings", [])[:3]
-    draw.rounded_rectangle([64, notes_y, WIDTH - 64, HEIGHT - 64], radius=20, fill=CARD_BG, outline=CARD_BORDER, width=2)
-    ny = notes_y + 22
-    for note in notes:
-        ny = draw_wrapped(draw, (92, ny), f"• {note}", body_font, TEXT_BODY, WIDTH - 184, line_gap=6)
-        ny += 10
-
-    draw_footer(draw, slide_num, total_slides, fonts)
-    return canvas.convert("RGB")
-
-
-def render_keywords_slide(slide, slide_num, total_slides, fonts):
-    canvas = Image.new("RGBA", (WIDTH, HEIGHT), (*BG, 255))
-    draw = ImageDraw.Draw(canvas)
-    pill_font = load_font(fonts, "bold", 22)
-    head_font = load_font(fonts, "bold", 44)
-    kw_font = load_font(fonts, "bold", 30)
-    src_font = load_font(fonts, "medium", 22)
-    body_font = load_font(fonts, "regular", 24)
-
-    draw_pill(draw, (64, 56), "오늘 챙길 UX 키워드", pill_font, (6, 78, 59), (167, 243, 208))
-    y = draw_wrapped(draw, (64, 118), slide.get("headline", "오늘 챙길 키워드 3개"), head_font, TEXT_PRIMARY, WIDTH - 128)
-
-    items = slide.get("items", [])[:3]
-    card_y = y + 40
-    card_w = (WIDTH - 128 - 48) // max(1, len(items))
-    card_h = HEIGHT - card_y - 84
-    for idx, item in enumerate(items):
-        cx = 64 + idx * (card_w + 24)
-        draw.rounded_rectangle([cx, card_y, cx + card_w, card_y + card_h], radius=24, fill=CARD_BG, outline=CARD_BORDER, width=2)
-        draw_pill(draw, (cx + 28, card_y + 28), f"KEYWORD {idx + 1}", pill_font, (30, 58, 138), (191, 219, 254))
-        ky = draw_wrapped(draw, (cx + 28, card_y + 92), item.get("term", ""), kw_font, TEXT_PRIMARY, card_w - 56, line_gap=8)
-        sy = draw_wrapped(draw, (cx + 28, ky + 12), f"출처: {item.get('source', '')}", src_font, ACCENT_AMBER, card_w - 56, line_gap=6)
-        draw_wrapped(draw, (cx + 28, sy + 24), item.get("summary", ""), body_font, TEXT_BODY, card_w - 56, line_gap=10)
-
-    draw_footer(draw, slide_num, total_slides, fonts)
-    return canvas.convert("RGB")
-
-
-def render_tokens_slide(slide, slide_num, total_slides, fonts):
-    canvas = Image.new("RGBA", (WIDTH, HEIGHT), (*BG, 255))
-    draw = ImageDraw.Draw(canvas)
-    pill_font = load_font(fonts, "bold", 22)
-    head_font = load_font(fonts, "bold", 40)
-    title_font = load_font(fonts, "bold", 25)
-    body_font = load_font(fonts, "regular", 22)
-
-    draw_pill(draw, (64, 52), "토큰 모니터링 & 자동화 후보", pill_font, (120, 53, 15), (253, 230, 138))
-    y = draw_wrapped(draw, (64, 110), slide.get("headline", "이번 사이클 토큰 소모 및 스크립트화 후보"), head_font, TEXT_PRIMARY, WIDTH - 128)
-
-    stages = slide.get("stages", [])[:2]
-    top_y = y + 24
-    half_w = (WIDTH - 128 - 24) // 2
-    stage_h = 186
-    for idx, st in enumerate(stages):
-        sx = 64 + idx * (half_w + 24)
-        draw.rounded_rectangle([sx, top_y, sx + half_w, top_y + stage_h], radius=20, fill=CARD_BG, outline=CARD_BORDER, width=2)
-        draw.text((sx + 26, top_y + 20), st.get("name", ""), font=title_font, fill=ACCENT_BLUE)
-        draw_wrapped(draw, (sx + 26, top_y + 60), st.get("usage", ""), body_font, TEXT_PRIMARY, half_w - 52, line_gap=7)
-        draw_wrapped(draw, (sx + 26, top_y + 120), st.get("reason", ""), body_font, TEXT_MUTED, half_w - 52, line_gap=6)
-
-    why_y = top_y + stage_h + 20
-    why_h = 152
-    draw.rounded_rectangle([64, why_y, WIDTH - 64, why_y + why_h], radius=20, fill=CARD_BG, outline=CARD_BORDER, width=2)
-    draw.text((90, why_y + 18), "왜 토큰이 들었는가 & 줄이는 방법", font=title_font, fill=ACCENT_AMBER)
-    draw_wrapped(draw, (90, why_y + 56), slide.get("analysis", ""), body_font, TEXT_BODY, WIDTH - 180, line_gap=7)
-
-    scripts = slide.get("script_candidates", [])[:3]
-    sc_y = why_y + why_h + 22
-    sc_w = (WIDTH - 128 - 48) // max(1, len(scripts))
-    sc_h = HEIGHT - sc_y - 72
-    for idx, cand in enumerate(scripts):
-        cx = 64 + idx * (sc_w + 24)
-        draw.rounded_rectangle([cx, sc_y, cx + sc_w, sc_y + sc_h], radius=20, fill=EMERALD_BG, outline=EMERALD_BORDER, width=2)
-        draw_pill(draw, (cx + 24, sc_y + 20), f"스크립트 후보 {idx + 1}", pill_font, (6, 95, 70), (209, 250, 229))
-        cy = draw_wrapped(draw, (cx + 24, sc_y + 76), cand.get("title", ""), title_font, TEXT_PRIMARY, sc_w - 48, line_gap=7)
-        draw_wrapped(draw, (cx + 24, cy + 14), cand.get("effect", ""), body_font, TEXT_BODY, sc_w - 48, line_gap=8)
-
-    draw_footer(draw, slide_num, total_slides, fonts)
-    return canvas.convert("RGB")
+            if folder.is_dir() and (folder / "Pretendard-Regular.ttf").is_file():
+                mapping = {}
+                for weight, filename in [
+                    ("400", "Pretendard-Regular.ttf"),
+                    ("500", "Pretendard-Medium.ttf"),
+                    ("600", "Pretendard-SemiBold.ttf"),
+                    ("700", "Pretendard-Bold.ttf"),
+                ]:
+                    src = folder / filename
+                    if src.is_file():
+                        shutil.copyfile(src, fonts_dir / filename)
+                        mapping[weight] = f"fonts/{filename}"
+                return mapping
+    return {}
 
 
 def probe_duration(path):
@@ -394,93 +74,774 @@ def probe_duration(path):
     return float(res.stdout.strip())
 
 
-def build_video(spec_path, keep_frames=False):
+def resolve_image(base_dir, path_str):
+    p = Path(path_str)
+    if p.is_absolute() and p.is_file():
+        return p
+    rel = (base_dir / p).resolve()
+    if rel.is_file():
+        return rel
+    raise RuntimeError(f"슬라이드 스크린샷을 찾을 수 없습니다: {path_str}")
+
+
+def synthesize_audio(slides, workdir, voice, rate):
+    edge_tts = find_edge_tts()
+    has_say = bool(shutil.which("say"))
+    audio_segments = []
+    timeline = []
+    cursor = 0.0
+    pad_sec = 0.7
+
+    for idx, slide in enumerate(slides, start=1):
+        narration = (slide.get("narration") or "").strip()
+        raw_audio = None
+        if narration and edge_tts:
+            mp3_path = workdir / f"voice-{idx:02}.mp3"
+            try:
+                subprocess.run(
+                    [edge_tts, "--voice", voice, f"--rate={rate}", "--text", narration, "--write-media", str(mp3_path)],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    check=True,
+                )
+                raw_audio = mp3_path
+            except subprocess.CalledProcessError:
+                raw_audio = None
+
+        if raw_audio is None and narration and has_say:
+            aiff_path = workdir / f"voice-{idx:02}.aiff"
+            subprocess.run(["say", "-v", "Yuna", "-r", "210", "-o", str(aiff_path), narration], check=True)
+            raw_audio = aiff_path
+
+        seg_wav = workdir / f"seg-{idx:02}.wav"
+        if raw_audio is not None:
+            speech_dur = probe_duration(raw_audio)
+            slot_dur = round(max(4.5, speech_dur + pad_sec), 2)
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-i", str(raw_audio),
+                    "-af", f"apad=whole_dur={slot_dur:.2f}",
+                    "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                    str(seg_wav),
+                ],
+                check=True,
+            )
+        else:
+            slot_dur = round(float(slide.get("duration", 5.5)), 2)
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+                    "-t", f"{slot_dur:.2f}",
+                    "-c:a", "pcm_s16le",
+                    str(seg_wav),
+                ],
+                check=True,
+            )
+
+        audio_segments.append(seg_wav)
+        timeline.append((round(cursor, 2), slot_dur))
+        cursor = round(cursor + slot_dur, 2)
+
+    concat_txt = workdir / "audio_concat.txt"
+    concat_txt.write_text("\n".join(f"file '{p}'" for p in audio_segments) + "\n", encoding="utf-8")
+    narration_mp3 = workdir / "narration.mp3"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "concat", "-safe", "0", "-i", str(concat_txt),
+            "-c:a", "libmp3lame", "-b:a", "192k",
+            str(narration_mp3),
+        ],
+        check=True,
+    )
+    return narration_mp3, timeline, round(cursor, 2)
+
+
+def esc(text):
+    return html.escape(text or "").replace("\n", "<br>")
+
+
+def clean_label(text):
+    return (text or "").replace(" · ", "  /  ").replace("·", "/")
+
+
+def shorten_sentence(text, limit=135):
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(" ", 1)[0].rstrip(",. ")
+    return cut + "…"
+
+
+def render_phone_html(img_rel, dims, boxes, mask_id):
+    orig_w, orig_h = dims
+    stroke = max(5, round(orig_w * 0.0055))
+    radius = max(18, round(orig_w * 0.02))
+    tag_size = max(44, round(orig_w * 0.042))
+    font_size = max(24, round(tag_size * 0.56))
+
+    holes = []
+    outlines = []
+    for idx, box in enumerate(boxes or [], start=1):
+        bx, by, bw, bh = box
+        holes.append(
+            f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="{radius}" fill="black" />'
+        )
+        tx = max(0, bx - 4)
+        ty = max(0, by - tag_size + 6)
+        outlines.append(
+            f'<g class="spot-ring" data-box-idx="{idx}">'
+            f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="{radius}" '
+            f'fill="none" stroke="#D9383A" stroke-width="{stroke}" />'
+            f'<rect x="{tx}" y="{ty}" width="{tag_size}" height="{tag_size}" rx="8" fill="#D9383A" />'
+            f'<text x="{tx + tag_size / 2}" y="{ty + tag_size * 0.7}" text-anchor="middle" '
+            f'fill="#FFFFFF" font-size="{font_size}" font-weight="700" font-family="Pretendard, sans-serif">{idx:02}</text>'
+            f'</g>'
+        )
+
+    dim_layer = ""
+    if boxes:
+        dim_layer = (
+            f'<defs><mask id="{mask_id}">'
+            f'<rect x="0" y="0" width="{orig_w}" height="{orig_h}" fill="white" />'
+            f'{"".join(holes)}'
+            f'</mask></defs>'
+            f'<rect x="0" y="0" width="{orig_w}" height="{orig_h}" fill="rgba(20,20,20,0.44)" mask="url(#{mask_id})" />'
+        )
+
+    return (
+        f'<div class="phone-shell">'
+        f'  <div class="phone-screen">'
+        f'    <img src="{html.escape(img_rel)}" alt="" />'
+        f'    <svg class="spot-svg" viewBox="0 0 {orig_w} {orig_h}" preserveAspectRatio="none">'
+        f'      {dim_layer}{"".join(outlines)}'
+        f'    </svg>'
+        f'  </div>'
+        f'</div>'
+    )
+
+
+def build_slide_html(idx, total, slide, start_sec, dur_sec, base_dir, assets_dir):
+    kind = slide.get("type", "screen")
+    scene_id = f"scene-{idx:02}"
+
+    if kind == "title":
+        issues = slide.get("top_issues", [])[:3]
+        cols = []
+        for i, item in enumerate(issues, start=1):
+            cols.append(
+                f'<div class="ed-col anim-item">'
+                f'  <div class="col-num">{i:02}</div>'
+                f'  <div class="col-title">{esc(clean_label(item.get("title", "")))}</div>'
+                f'  <div class="col-body">{esc(shorten_sentence(item.get("detail", ""), 95))}</div>'
+                f'</div>'
+            )
+        body = (
+            f'<div class="title-wrap">'
+            f'  <div class="meta-bar anim-item"><span>{esc(clean_label(slide.get("badge", "검증 브리핑")))}</span><span>16:9 EDITORIAL BRIEFING</span></div>'
+            f'  <h1 class="hero-title anim-item">{esc(slide.get("title", ""))}</h1>'
+            f'  <p class="hero-sub anim-item">{esc(clean_label(slide.get("subtitle", "")))}</p>'
+            f'  <div class="hairline anim-item"></div>'
+            f'  <div class="three-cols">{"".join(cols)}</div>'
+            f'</div>'
+        )
+
+    elif kind == "screen":
+        src = resolve_image(base_dir, slide["screenshot"])
+        copied = assets_dir / f"shot-{idx:02}-{src.name}"
+        shutil.copyfile(src, copied)
+        dims = screenshot_size(src) or [1206, 2622]
+        phone_html = render_phone_html(f"assets/{copied.name}", dims, slide.get("boxes", []), f"mask-{idx:02}")
+
+        kw_raw = clean_label(slide.get("keywords", ""))
+        kw_main = kw_raw.split("|")[0].strip()
+        summary_text = slide.get("takeaway") or shorten_sentence(slide.get("problem", ""), 125)
+        ref_text = shorten_sentence(clean_label(slide.get("reference", "")), 105)
+        caption_text = shorten_sentence(slide.get("narration", ""), 88)
+
+        body = (
+            f'<div class="split-layout">'
+            f'  <div class="left-stage anim-phone">{phone_html}</div>'
+            f'  <div class="right-editorial">'
+            f'    <div class="meta-bar anim-item">'
+            f'      <span class="meta-index">{idx:02} / {total:02}</span>'
+            f'      <span class="meta-label">{esc(clean_label(slide.get("screen_label", "")))}</span>'
+            f'      <span class="meta-cat">{esc(clean_label(slide.get("category", "")))}</span>'
+            f'    </div>'
+            f'    <h2 class="screen-headline anim-item">{esc(slide.get("headline", ""))}</h2>'
+            f'    <div class="keyword-block anim-item">'
+            f'      <div class="kicker">STANDARD UX KEYWORD</div>'
+            f'      <div class="keyword-title">{esc(kw_main)}</div>'
+            f'    </div>'
+            f'    <div class="diag-block anim-item">'
+            f'      <div class="kicker">핵심 진단</div>'
+            f'      <div class="diag-text">{esc(summary_text)}</div>'
+            f'    </div>'
+            f'    <div class="ref-block anim-item">'
+            f'      <div class="kicker">레퍼런스 기준</div>'
+            f'      <div class="ref-text">{esc(ref_text)}</div>'
+            f'    </div>'
+            f'    <div class="caption-strip anim-item">{esc(caption_text)}</div>'
+            f'  </div>'
+            f'</div>'
+        )
+
+    elif kind == "map":
+        screens = slide.get("screens", [])[:4]
+        thumbs = []
+        for s_idx, item in enumerate(screens):
+            src = resolve_image(base_dir, item["screenshot"])
+            copied = assets_dir / f"map-{idx:02}-{s_idx:02}-{src.name}"
+            shutil.copyfile(src, copied)
+            dims = screenshot_size(src) or [1206, 2622]
+            phone_html = render_phone_html(f"assets/{copied.name}", dims, item.get("boxes", []), f"mask-map-{idx:02}-{s_idx:02}")
+            thumbs.append(
+                f'<div class="map-item anim-item">'
+                f'  <div class="map-cap">{esc(item.get("label", ""))}</div>'
+                f'  {phone_html}'
+                f'</div>'
+            )
+            if s_idx < len(screens) - 1:
+                thumbs.append('<div class="map-arrow anim-item">→</div>')
+
+        findings_html = "".join(
+            f'<div class="map-finding"><strong>{f_idx:02}</strong><span>{esc(shorten_sentence(clean_label(note), 115))}</span></div>'
+            for f_idx, note in enumerate(slide.get("findings", [])[:3], start=1)
+        )
+        body = (
+            f'<div class="map-wrap">'
+            f'  <div class="meta-bar anim-item"><span>{idx:02} / {total:02}</span><span>{esc(clean_label(slide.get("badge", "화면 맵 전체 점검")))}</span></div>'
+            f'  <h2 class="map-headline anim-item">{esc(slide.get("headline", ""))}</h2>'
+            f'  <div class="map-row">{"".join(thumbs)}</div>'
+            f'  <div class="map-findings anim-item">{findings_html}</div>'
+            f'</div>'
+        )
+
+    elif kind == "keywords":
+        cols = []
+        for k_idx, item in enumerate(slide.get("items", [])[:3], start=1):
+            cols.append(
+                f'<div class="ed-col anim-item">'
+                f'  <div class="col-num">{k_idx:02}</div>'
+                f'  <div class="kw-term">{esc(clean_label(item.get("term", "")))}</div>'
+                f'  <div class="kw-src">{esc(clean_label(item.get("source", "")))}</div>'
+                f'  <div class="col-body">{esc(clean_label(item.get("summary", "")))}</div>'
+                f'</div>'
+            )
+        body = (
+            f'<div class="title-wrap">'
+            f'  <div class="meta-bar anim-item"><span>{idx:02} / {total:02}</span><span>TODAY UX VOCABULARY</span></div>'
+            f'  <h2 class="hero-title compact anim-item">{esc(slide.get("headline", "오늘 챙길 키워드 3개"))}</h2>'
+            f'  <div class="hairline anim-item"></div>'
+            f'  <div class="three-cols">{"".join(cols)}</div>'
+            f'</div>'
+        )
+
+    elif kind == "tokens":
+        stages = slide.get("stages", [])[:2]
+        stage_cols = "".join(
+            f'<div class="token-stat">'
+            f'  <div class="kicker">{esc(clean_label(st.get("name", "")))}</div>'
+            f'  <div class="token-val">{esc(clean_label(st.get("usage", "")))}</div>'
+            f'  <div class="token-reason">{esc(clean_label(st.get("reason", "")))}</div>'
+            f'</div>'
+            for st in stages
+        )
+        cands = "".join(
+            f'<div class="ed-col anim-item">'
+            f'  <div class="col-num">0{c_idx}</div>'
+            f'  <div class="col-title">{esc(clean_label(cand.get("title", "")))}</div>'
+            f'  <div class="col-body">{esc(clean_label(cand.get("effect", "")))}</div>'
+            f'</div>'
+            for c_idx, cand in enumerate(slide.get("script_candidates", [])[:3], start=1)
+        )
+        body = (
+            f'<div class="tokens-wrap">'
+            f'  <div class="meta-bar anim-item"><span>{idx:02} / {total:02}</span><span>TOKEN AUDIT & AUTOMATION</span></div>'
+            f'  <h2 class="hero-title compact anim-item">{esc(slide.get("headline", "토큰 소모 & 스크립트화 후보"))}</h2>'
+            f'  <div class="token-grid anim-item">{stage_cols}</div>'
+            f'  <div class="token-why anim-item"><span class="kicker">소모 원인 & 절감 전략</span><p>{esc(shorten_sentence(clean_label(slide.get("analysis", "")), 165))}</p></div>'
+            f'  <div class="hairline anim-item"></div>'
+            f'  <div class="three-cols">{cands}</div>'
+            f'</div>'
+        )
+    else:
+        raise RuntimeError(f"지원하지 않는 슬라이드 유형입니다: {kind}")
+
+    return (
+        f'<section id="{scene_id}" class="clip scene" data-start="{start_sec:.2f}" '
+        f'data-duration="{dur_sec:.2f}" data-track-index="0" data-kind="{kind}">'
+        f'  {body}'
+        f'  <div class="footer">'
+        f'    <span>검증맨  /  빈 컨텍스트 검증 브리핑</span>'
+        f'    <span>전체 지시어와 원문은 briefing.md 참고</span>'
+        f'  </div>'
+        f'</section>'
+    )
+
+
+def build_html_document(slides, timeline, total_dur, font_map, base_dir, assets_dir):
+    font_faces = "\n".join(
+        f"@font-face {{ font-family: 'Pretendard'; font-weight: {w}; src: url('{p}') format('truetype'); }}"
+        for w, p in font_map.items()
+    )
+    total = len(slides)
+    sections_html = "\n".join(
+        build_slide_html(idx, total, slide, timeline[idx - 1][0], timeline[idx - 1][1], base_dir, assets_dir)
+        for idx, slide in enumerate(slides, start=1)
+    )
+
+    timeline_js = "\n".join(
+        f"""
+        (function() {{
+          var s = document.getElementById('scene-{idx:02}');
+          var t = {timeline[idx - 1][0]:.2f};
+          var d = {timeline[idx - 1][1]:.2f};
+          tl.set(s, {{ opacity: 1 }}, t);
+          var phone = s.querySelector('.anim-phone');
+          if (phone) {{
+            tl.fromTo(phone, {{ opacity: 0, y: 24, scale: 0.96 }}, {{ opacity: 1, y: 0, scale: 1, duration: 0.65, ease: 'power3.out' }}, t);
+            tl.to(phone, {{ scale: 1.03, duration: Math.max(1.5, d - 1.0), ease: 'none' }}, t + 0.65);
+          }}
+          var items = s.querySelectorAll('.anim-item');
+          items.forEach(function(el, k) {{
+            tl.fromTo(el, {{ opacity: 0, y: 18 }}, {{ opacity: 1, y: 0, duration: 0.45, ease: 'power2.out' }}, t + 0.08 * k);
+          }});
+          var rings = s.querySelectorAll('.spot-ring');
+          if (rings.length > 0) {{
+            rings.forEach(function(ring, k) {{
+              tl.fromTo(ring, {{ opacity: 0, scale: 0.96 }}, {{ opacity: 1, scale: 1, duration: 0.35, ease: 'power2.out' }}, t + 0.4 + k * 0.45);
+            }});
+          }}
+          if ({idx} < {total}) {{
+            tl.set(s, {{ opacity: 0 }}, t + d - 0.02);
+          }}
+        }})();
+        """
+        for idx in range(1, total + 1)
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>검증 브리핑</title>
+  <script src="gsap.min.js"></script>
+  <style>
+    {font_faces}
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    html, body {{
+      width: 1920px;
+      height: 1080px;
+      overflow: hidden;
+      background: #F6F6F3;
+      color: #141414;
+      font-family: 'Pretendard', -apple-system, 'Apple SD Gothic Neo', sans-serif;
+      word-break: keep-all;
+      -webkit-font-smoothing: antialiased;
+    }}
+    #stage {{
+      position: relative;
+      width: 1920px;
+      height: 1080px;
+      background: #F6F6F3;
+      overflow: hidden;
+    }}
+    .clip.scene {{
+      position: absolute;
+      inset: 0;
+      width: 1920px;
+      height: 1080px;
+      padding: 72px 88px 68px;
+      opacity: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      background: #F6F6F3;
+    }}
+    .meta-bar {{
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: #8A8A82;
+      padding-bottom: 16px;
+      border-bottom: 1px solid #E2E2DC;
+    }}
+    .meta-index {{ color: #D9383A; font-weight: 700; }}
+    .meta-label {{ color: #141414; font-weight: 700; }}
+    .meta-cat {{ margin-left: auto; color: #5C5C57; }}
+    .hairline {{ height: 1px; background: #E2E2DC; width: 100%; margin: 28px 0; }}
+    .kicker {{
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: #8A8A82;
+      text-transform: uppercase;
+      margin-bottom: 8px;
+    }}
+    .hero-title {{
+      font-size: 64px;
+      font-weight: 700;
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+      color: #141414;
+      margin-top: 28px;
+    }}
+    .hero-title.compact {{ font-size: 52px; margin-top: 22px; }}
+    .hero-sub {{
+      font-size: 24px;
+      line-height: 1.5;
+      color: #5C5C57;
+      margin-top: 20px;
+      max-width: 1400px;
+    }}
+    .title-wrap, .tokens-wrap, .map-wrap {{
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+    }}
+    .three-cols {{
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 48px;
+      margin-top: 12px;
+      flex: 1;
+    }}
+    .ed-col {{
+      border-right: 1px solid #E2E2DC;
+      padding-right: 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }}
+    .ed-col:last-child {{ border-right: none; padding-right: 0; }}
+    .col-num {{
+      font-size: 44px;
+      font-weight: 700;
+      color: #D9383A;
+      line-height: 1;
+      margin-bottom: 6px;
+    }}
+    .col-title, .kw-term {{
+      font-size: 28px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: #141414;
+    }}
+    .kw-src {{
+      font-size: 18px;
+      font-weight: 600;
+      color: #5C5C57;
+    }}
+    .col-body {{
+      font-size: 22px;
+      line-height: 1.55;
+      color: #3A3A36;
+    }}
+    .split-layout {{
+      flex: 1;
+      display: grid;
+      grid-template-columns: 740px 1fr;
+      gap: 72px;
+      align-items: center;
+      min-height: 0;
+    }}
+    .left-stage {{
+      height: 860px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #ECECE7;
+      border-radius: 28px;
+      padding: 28px;
+    }}
+    .phone-shell {{
+      height: 100%;
+      aspect-ratio: 1206 / 2622;
+      max-height: 804px;
+      background: #1B1B1B;
+      border-radius: 44px;
+      padding: 12px;
+      box-shadow: 0 24px 60px rgba(20, 20, 20, 0.14);
+    }}
+    .phone-screen {{
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 34px;
+      overflow: hidden;
+      background: #FFFFFF;
+    }}
+    .phone-screen img {{
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }}
+    .spot-svg {{
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }}
+    .right-editorial {{
+      height: 860px;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+    }}
+    .screen-headline {{
+      font-size: 48px;
+      font-weight: 700;
+      line-height: 1.24;
+      letter-spacing: -0.02em;
+      color: #141414;
+      margin-top: 28px;
+    }}
+    .keyword-block {{
+      margin-top: 34px;
+      padding: 22px 0;
+      border-top: 1px solid #E2E2DC;
+      border-bottom: 1px solid #E2E2DC;
+    }}
+    .keyword-title {{
+      font-size: 28px;
+      font-weight: 700;
+      color: #D9383A;
+      line-height: 1.35;
+    }}
+    .diag-block {{ margin-top: 28px; }}
+    .diag-text {{
+      font-size: 24px;
+      line-height: 1.55;
+      color: #141414;
+      font-weight: 500;
+    }}
+    .ref-block {{ margin-top: 26px; }}
+    .ref-text {{
+      font-size: 21px;
+      line-height: 1.52;
+      color: #5C5C57;
+    }}
+    .caption-strip {{
+      margin-top: auto;
+      padding-top: 18px;
+      border-top: 1px solid #E2E2DC;
+      font-size: 20px;
+      color: #5C5C57;
+      line-height: 1.45;
+    }}
+    .map-headline {{
+      font-size: 44px;
+      font-weight: 700;
+      margin-top: 20px;
+      letter-spacing: -0.02em;
+    }}
+    .map-row {{
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 28px;
+      margin-top: 26px;
+      height: 510px;
+    }}
+    .map-item {{
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }}
+    .map-item .phone-shell {{
+      height: 458px;
+      padding: 8px;
+      border-radius: 30px;
+    }}
+    .map-item .phone-screen {{ border-radius: 22px; }}
+    .map-cap {{ font-size: 20px; font-weight: 700; color: #141414; }}
+    .map-arrow {{ font-size: 32px; font-weight: 700; color: #D9383A; }}
+    .map-findings {{
+      margin-top: auto;
+      border-top: 1px solid #E2E2DC;
+      padding-top: 20px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 32px;
+    }}
+    .map-finding {{
+      display: flex;
+      gap: 14px;
+      font-size: 19px;
+      line-height: 1.48;
+      color: #2A2A27;
+    }}
+    .map-finding strong {{ color: #D9383A; font-size: 20px; flex: none; }}
+    .token-grid {{
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 40px;
+      margin-top: 24px;
+    }}
+    .token-stat {{
+      background: #ECECE7;
+      padding: 24px 28px;
+      border-radius: 16px;
+    }}
+    .token-val {{ font-size: 23px; font-weight: 700; color: #141414; line-height: 1.4; }}
+    .token-reason {{ font-size: 19px; color: #5C5C57; margin-top: 8px; line-height: 1.45; }}
+    .token-why {{ margin-top: 22px; }}
+    .token-why p {{ font-size: 21px; line-height: 1.5; color: #2A2A27; }}
+    .footer {{
+      display: flex;
+      justify-content: space-between;
+      font-size: 16px;
+      color: #8A8A82;
+      padding-top: 14px;
+      border-top: 1px solid #E2E2DC;
+    }}
+  </style>
+</head>
+<body>
+  <div id="stage" data-composition-id="briefing" data-start="0" data-duration="{total_dur:.2f}" data-width="1920" data-height="1080">
+    {sections_html}
+  </div>
+  <script>
+    const tl = gsap.timeline({{ paused: true }});
+    {timeline_js}
+    window.__timelines = window.__timelines || {{}};
+    window.__timelines["briefing"] = tl;
+  </script>
+</body>
+</html>
+"""
+
+
+def write_companion_markdown(base_dir, slides, timeline):
+    lines = ["# 검증 브리핑 (맑은예약 v2)", ""]
+    for idx, slide in enumerate(slides, start=1):
+        kind = slide.get("type", "screen")
+        ts = timeline[idx - 1][0]
+        mm, ss = divmod(int(ts), 60)
+        stamp = f"{mm:02d}:{ss:02d}"
+        if kind == "title":
+            lines.extend([f"## {stamp} · 요약", "", slide.get("subtitle", ""), ""])
+            for item in slide.get("top_issues", []):
+                lines.append(f"- **{item.get('title', '')}**: {item.get('detail', '')}")
+            lines.append("")
+        elif kind == "screen":
+            lines.extend([
+                f"## {stamp} · {slide.get('screen_label', '')}",
+                f"- **헤드라인**: {slide.get('headline', '').replace(chr(10), ' ')}",
+                f"- **적발된 문제**: {slide.get('problem', '')}",
+                f"- **현업 표준 키워드·원리**: {slide.get('keywords', '')}",
+                f"- **레퍼런스 사례**: {slide.get('reference', '')}",
+                f"- **다음에 바로 쓸 한 줄 지시어**: {slide.get('prompt', '')}",
+                "",
+            ])
+        elif kind == "map":
+            lines.extend([f"## {stamp} · 화면 맵 전체 점검", ""])
+            for note in slide.get("findings", []):
+                lines.append(f"- {note}")
+            lines.append("")
+        elif kind == "keywords":
+            lines.extend([f"## {stamp} · 오늘 챙길 키워드 3개", ""])
+            for item in slide.get("items", []):
+                term = item.get("term", "").replace("\n", " ")
+                lines.append(f"- **{term}** ({item.get('source', '')}): {item.get('summary', '')}")
+            lines.append("")
+        elif kind == "tokens":
+            lines.extend([f"## {stamp} · 토큰 모니터링 및 스크립트화 후보", ""])
+            for st in slide.get("stages", []):
+                lines.append(f"- **{st.get('name', '')}**: {st.get('usage', '')} ({st.get('reason', '')})")
+            lines.append(f"- **원인 및 절감**: {slide.get('analysis', '')}")
+            for cand in slide.get("script_candidates", []):
+                lines.append(f"- **스크립트 후보: {cand.get('title', '')}**: {cand.get('effect', '')}")
+            lines.append("")
+    (base_dir / "briefing.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def build_video(spec_path, keep_src=False):
     spec_path = spec_path.resolve()
     base_dir = spec_path.parent
     data = json.loads(spec_path.read_text(encoding="utf-8"))
     slides = data.get("slides", [])
     if not slides:
         raise RuntimeError("briefing.json에 slides가 없습니다.")
-    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
-        raise RuntimeError("ffmpeg와 ffprobe가 필요합니다.")
+    for tool in ("ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            raise RuntimeError(f"{tool}가 필요합니다.")
 
-    fonts = find_fonts(base_dir)
-    has_say = bool(shutil.which("say"))
-    voice = data.get("voice", "Yuna")
-    rate = str(data.get("rate", 215))
+    voice = data.get("voice", "ko-KR-HyunsuMultilingualNeural")
+    if voice == "Yuna":
+        voice = "ko-KR-HyunsuMultilingualNeural"
+    rate = data.get("rate", "+6%")
+    if isinstance(rate, int):
+        rate = "+6%"
+
     out_mp4 = (base_dir / data.get("output", "briefing.mp4")).resolve()
+    hf_cmd = find_hyperframes_cmd()
 
-    frames_dir = base_dir / "frames"
-    if keep_frames:
-        frames_dir.mkdir(exist_ok=True)
+    src_dir = base_dir / "video_src"
+    if keep_src:
+        workdir_ctx = None
+        if src_dir.exists():
+            shutil.rmtree(src_dir)
+        src_dir.mkdir(parents=True)
+        workdir = src_dir
+    else:
+        workdir_ctx = TemporaryDirectory(prefix="geomjeung-hf-")
+        workdir = Path(workdir_ctx.name)
 
-    total = len(slides)
-    with TemporaryDirectory(prefix="geomjeung-video-") as tmp:
-        workdir = Path(tmp)
-        segment_paths = []
-        for idx, slide in enumerate(slides, start=1):
-            kind = slide.get("type", "screen")
-            if kind == "title":
-                frame = render_title_slide(slide, idx, total, fonts)
-            elif kind == "screen":
-                frame = render_screen_slide(slide, base_dir, idx, total, fonts)
-            elif kind == "map":
-                frame = render_map_slide(slide, base_dir, idx, total, fonts)
-            elif kind == "keywords":
-                frame = render_keywords_slide(slide, idx, total, fonts)
-            elif kind == "tokens":
-                frame = render_tokens_slide(slide, idx, total, fonts)
-            else:
-                raise RuntimeError(f"지원하지 않는 슬라이드 유형입니다: {kind}")
+    try:
+        assets_dir = workdir / "assets"
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        ensure_gsap(workdir / "gsap.min.js")
+        font_map = copy_fonts(base_dir, workdir / "fonts")
 
-            frame_path = (frames_dir if keep_frames else workdir) / f"slide-{idx:02}.png"
-            frame.save(frame_path)
+        narration_mp3, timeline, total_dur = synthesize_audio(slides, workdir, voice, rate)
+        html_doc = build_html_document(slides, timeline, total_dur, font_map, base_dir, assets_dir)
+        html_path = workdir / "index.html"
+        html_path.write_text(html_doc, encoding="utf-8")
 
-            narration = (slide.get("narration") or "").strip()
-            seg_mp4 = workdir / f"seg-{idx:02}.mp4"
-            if has_say and narration:
-                aiff_path = workdir / f"seg-{idx:02}.aiff"
-                subprocess.run(["say", "-v", voice, "-r", rate, "-o", str(aiff_path), narration], check=True)
-                duration = max(4.5, probe_duration(aiff_path) + 0.65)
-                cmd = [
-                    "ffmpeg", "-y", "-v", "error",
-                    "-loop", "1", "-i", str(frame_path),
-                    "-i", str(aiff_path),
-                    "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p", "-r", "30",
-                    "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
-                    "-t", f"{duration:.2f}",
-                    str(seg_mp4),
-                ]
-            else:
-                duration = float(slide.get("duration", 5.5))
-                cmd = [
-                    "ffmpeg", "-y", "-v", "error",
-                    "-loop", "1", "-i", str(frame_path),
-                    "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
-                    "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p", "-r", "30",
-                    "-c:a", "aac", "-b:a", "128k",
-                    "-t", f"{duration:.2f}",
-                    str(seg_mp4),
-                ]
-            subprocess.run(cmd, check=True)
-            segment_paths.append(seg_mp4)
-
-        concat_list = workdir / "concat.txt"
-        concat_list.write_text("\n".join(f"file '{p}'" for p in segment_paths) + "\n", encoding="utf-8")
+        silent_mp4 = workdir / "silent.mp4"
         subprocess.run(
-            ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat_list), "-c", "copy", "-movflags", "+faststart", str(out_mp4)],
+            [*hf_cmd, "render", "-c", str(html_path), "-o", str(silent_mp4), "--fps", "30", "--quality", "standard"],
+            cwd=str(workdir),
             check=True,
         )
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-i", str(silent_mp4),
+                "-i", str(narration_mp3),
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart", "-shortest",
+                str(out_mp4),
+            ],
+            check=True,
+        )
+        write_companion_markdown(base_dir, slides, timeline)
+    finally:
+        if workdir_ctx is not None:
+            workdir_ctx.cleanup()
+
     return out_mp4
 
 
 def main():
-    parser = argparse.ArgumentParser(description="briefing.json으로 검증 브리핑 영상(briefing.mp4)을 생성합니다.")
+    parser = argparse.ArgumentParser(description="HyperFrames + edge-tts로 16:9 검증 브리핑 영상(briefing.mp4)과 briefing.md를 생성합니다.")
     parser.add_argument("briefing_json", type=Path, help="briefing.json 경로")
-    parser.add_argument("--keep-frames", action="store_true", help="렌더링된 슬라이드 PNG를 frames/에 남깁니다.")
+    parser.add_argument("--keep-src", action="store_true", help="생성된 HyperFrames HTML/에셋 폴더(video_src/)를 보존합니다.")
+    parser.add_argument("--keep-frames", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        out_mp4 = build_video(args.briefing_json, keep_frames=args.keep_frames)
+        out_mp4 = build_video(args.briefing_json, keep_src=args.keep_src)
         print(out_mp4)
     except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError) as error:
         parser.exit(1, f"{error}\n")
