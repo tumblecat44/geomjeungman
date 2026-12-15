@@ -43,7 +43,7 @@
 
 `$RESULT_DIR/briefing.json`에 아래 슬라이드 구성을 모두 담아 `python3 "$SKILL_DIR/scripts/briefing_video.py" "$RESULT_DIR/briefing.json"`을 실행한다.
 
-- **렌더링 스택**: **HyperFrames (HTML/CSS/GSAP, 16:9 1920×1080 에디토리얼 모션 그래픽, 쇼츠 미생성)** + **`edge-tts` (`ko-KR-HyunsuMultilingualNeural`)** 자연스러운 한국어 신경망 음성.
+- **렌더링 스택**: **HyperFrames (HTML/CSS/GSAP, 16:9 1920×1080 에디토리얼 모션 그래픽, 쇼츠 미생성)** + **`edge-tts` (`ko-KR-SunHiNeural` / `ko-KR-InJoonNeural`)** 자연스러운 한국어 신경망 음성.
 - **영상 디자인 원칙 (AI Slop 금지)**: 다크 네이비·알약 배지·4단 카드 도배를 쓰지 않는다. 오프화이트(`#F6F6F3`) 바탕, 단 하나의 강조색(`#D9383A`), 문제 부위를 밝히고 나머지를 어둡게 누르는 **스포트라이트 하이라이트**, 한 장면당 핵심 키워드·진단 1개만 배치해 가독성을 높인다.
 - **자동 동반 문서 (`briefing.md`)**: `briefing_video.py` 실행 시 복붙용 한 줄 지시어 전문과 타임스탬프 요약이 담긴 `$RESULT_DIR/briefing.md`도 함께 자동 생성된다.
 

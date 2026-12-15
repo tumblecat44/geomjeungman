@@ -97,16 +97,25 @@ def synthesize_audio(slides, workdir, voice, rate):
         raw_audio = None
         if narration and edge_tts:
             mp3_path = workdir / f"voice-{idx:02}.mp3"
-            try:
-                subprocess.run(
-                    [edge_tts, "--voice", voice, f"--rate={rate}", "--text", narration, "--write-media", str(mp3_path)],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    check=True,
-                )
-                raw_audio = mp3_path
-            except subprocess.CalledProcessError:
-                raw_audio = None
+            for candidate_voice in dict.fromkeys([voice, "ko-KR-SunHiNeural", "ko-KR-InJoonNeural"]):
+                for _attempt in range(2):
+                    try:
+                        mp3_path.unlink(missing_ok=True)
+                        subprocess.run(
+                            [edge_tts, "--voice", candidate_voice, f"--rate={rate}", "--text", narration, "--write-media", str(mp3_path)],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            timeout=25,
+                            check=True,
+                        )
+                        if mp3_path.is_file() and mp3_path.stat().st_size > 1000:
+                            raw_audio = mp3_path
+                            voice = candidate_voice
+                            break
+                    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                        mp3_path.unlink(missing_ok=True)
+                if raw_audio is not None:
+                    break
 
         if raw_audio is None and narration and has_say:
             aiff_path = workdir / f"voice-{idx:02}.aiff"
@@ -777,9 +786,9 @@ def build_video(spec_path, keep_src=False):
         if not shutil.which(tool):
             raise RuntimeError(f"{tool}가 필요합니다.")
 
-    voice = data.get("voice", "ko-KR-HyunsuMultilingualNeural")
-    if voice == "Yuna":
-        voice = "ko-KR-HyunsuMultilingualNeural"
+    voice = data.get("voice", "ko-KR-SunHiNeural")
+    if voice in ("Yuna", "ko-KR-HyunsuMultilingualNeural"):
+        voice = "ko-KR-SunHiNeural"
     rate = data.get("rate", "+6%")
     if isinstance(rate, int):
         rate = "+6%"
