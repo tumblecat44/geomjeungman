@@ -58,3 +58,5 @@
   - 예: `Sheets`, `Modality`, `OTP AutoFill` (`textContentType: .oneTimeCode`), `Touch Target`
 - **UX 원리 및 심리 법칙**: Laws of UX (`https://lawsofux.com/`), Nielsen Norman Group (`https://www.nngroup.com/`)
   - 예: `Affordance`(어포던스), `Law of Common Region`(공통 영역의 법칙), `Mental Model`(멘탈 모델), `Cognitive Load`(인지 부하), `Direct Manipulation`(직접 조작), `Progressive Disclosure`(점진적 공개), `Context Switching`(맥락 전환)
+- **실제 프로덕트 화면·플로우 레퍼런스**: Inspicado (`https://inspicado.com/`)
+  - 실제 라이브 앱·웹의 화면 패턴과 유저 플로우 레퍼런스 확인용.

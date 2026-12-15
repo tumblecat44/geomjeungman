@@ -110,11 +110,15 @@ python3 "$SKILL_DIR/scripts/finish.py" "$RESULT_DIR/report.json"
 
 플랫폼 도구로 직접 촬영해 `report.json`이 없는 경우에는 같은 기준으로 `findings.md`를 작성한다. 요청 크기, 실측 크기, 판정 이유와 사진 링크를 기록한다.
 
-## 6. 검증 브리핑 작성 및 관제탑 열기
+## 6. 검증 브리핑 영상 생성 및 관제탑 열기
 
-`finish.py` 실행 후, `references/briefing-format.md` 규격에 맞춰 `$RESULT_DIR/briefing.md`를 작성한다. 브리핑에는 적발된 문제뿐 아니라 **현업 표준 출처(The Component Gallery, Apple HIG, Material Design 3, Laws of UX, NN/g)의 공식 키워드, 레퍼런스 사례, 다음에 바로 쓸 한 줄 지시어**를 반드시 포함해 제작자의 프로덕트 안목이 같이 쌓이도록 한다. 결과 영상(시연·리뷰 녹화)을 전달할 때도 이 브리핑 구조를 그대로 따라 해설을 붙인다.
+`finish.py` 실행 후, `references/briefing-format.md` 규격에 맞춰 `$RESULT_DIR/briefing.json`을 작성하고 **반드시 검증 브리핑 영상(`$RESULT_DIR/briefing.mp4`)을 생성해 사용자에게 전달한다.** 브리핑 영상에는 실제 화면과 빨간 문제 박스 표시, 현업 표준 출처(The Component Gallery, Apple HIG, Material Design 3, Laws of UX, NN/g, Inspicado)의 공식 키워드, 레퍼런스 사례, 다음에 바로 쓸 한 줄 지시어, 그리고 **이번 작업의 총 토큰 소모량·원인·스크립트화 후보**를 항상 포함한다.
 
-검증 브리핑까지 작성한 뒤 검사 대상 프로젝트의 루트에서 관제탑을 갱신한다. `RESULT_DIR`에는 이번 검사 폴더의 경로를 지정한다.
+```bash
+python3 "$SKILL_DIR/scripts/briefing_video.py" "$RESULT_DIR/briefing.json"
+```
+
+검증 브리핑 영상까지 생성한 뒤 검사 대상 프로젝트의 루트에서 관제탑을 갱신한다. `RESULT_DIR`에는 이번 검사 폴더의 경로를 지정한다.
 
 ```bash
 python3 "$SKILL_DIR/scripts/dashboard.py" --run "$RESULT_DIR" --open

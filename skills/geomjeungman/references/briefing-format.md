@@ -1,6 +1,6 @@
 # 검증 브리핑 (Verification Briefing) 작성 규격
 
-검증이 끝나면 `$RESULT_DIR/briefing.md`를 생성한다. 결과 영상(시연·리뷰 녹화)을 만들거나 사용자가 화면을 리뷰할 때도 이 구조 그대로 해설을 붙인다.
+**검증 브리핑의 필수 최종 결과물은 영상(`$RESULT_DIR/briefing.mp4`)이다.** 텍스트(`briefing.md`)만 남기고 끝내지 않는다. `$RESULT_DIR/briefing.json`을 작성한 뒤 `scripts/briefing_video.py`로 실제 화면·빨간 문제 박스·한국어 음성 해설·키워드·토큰 분석이 담긴 영상을 생성한다.
 
 ## 목적
 
@@ -19,7 +19,7 @@
 ```markdown
 ### [화면명] 문제 요약 한 줄
 - **적발된 문제**: 무엇이 어디에서 잘못되었는지, `ux-criteria.md`의 계급도·금지 목록·흐름 기준 중 무엇을 어겼는지 적는다.
-- **현업 표준 키워드와 원리**: 반드시 `The Component Gallery`, `Apple HIG`, `Material Design 3`, `Laws of UX`, `NN/g` 중 확인 가능한 실제 용어와 출처를 함께 적는다. (예: `Affordance` (NN/g), `Law of Common Region` (Laws of UX), `Stepper` (Component Gallery))
+- **현업 표준 키워드와 원리**: 반드시 `The Component Gallery`, `Apple HIG`, `Material Design 3`, `Laws of UX`, `NN/g`, `Inspicado` 중 확인 가능한 실제 용어와 출처를 함께 적는다. (예: `Affordance` (NN/g), `Law of Common Region` (Laws of UX), `Stepper` (Component Gallery))
 - **레퍼런스 사례**: 잘 만든 실제 앱(예: 토스, 애플 기본 앱, 배달의민족 등)은 이 상황에서 사용자가 '생각'과 '예측'을 하지 않도록 어떤 UI 패턴으로 풀었는지 설명한다.
 - **다음에 바로 쓸 한 줄 지시어**: 제작자가 다음 작업에서 AI에게 그대로 복붙해 요구할 수 있는 구체적 지시문. (예: `"길게 누르기 설명 문구 빼고, 오른쪽에 - 1 + Stepper 붙여줘."`)
 ```
@@ -38,3 +38,13 @@
 - **단계별 소모 토큰**: `claude -p --output-format json`처럼 토큰 수치를 출력하는 단계는 `input`, `output`, `cache_creation`, `cache_read`, `costUSD` 실측치를 그대로 적는다. 플랫폼이 토큰 수를 노출하지 않는 단계는 임의로 추정치를 지어내지 말고 `비노출`로 표기하되, 호출 횟수·이미지 수·파일 크기 등 주요 소모 요인을 함께 기록한다.
 - **소모 원인 분석**: 어느 단계에서 왜 토큰이 많이 들었는지(예: 첫 세션 콜드 캐시 생성, 반복 캡처 이미지 재전달, 전체 파일 재읽기) 원인을 짚는다.
 - **스크립트화 후보 1~3개**: 반복되는 작업 중 파이썬·셸 스크립트로 대체해 다음부터 토큰 소모를 줄일 수 있는 후보를 제안한다.
+
+## 영상(`briefing.mp4`) 생성 파이프라인
+
+`$RESULT_DIR/briefing.json`에 아래 슬라이드 구성을 모두 담아 `python3 "$SKILL_DIR/scripts/briefing_video.py" "$RESULT_DIR/briefing.json"`을 실행한다.
+
+모든 영상에는 아래 4가지가 **반드시** 포함되어야 한다.
+1. **실제 앱 화면 + 문제 위치 빨간 박스 + 4단 해부**: 적발된 문제, 현업 표준 키워드·출처, 레퍼런스 사례(Inspicado 등), 다음에 바로 쓸 한 줄 지시어
+2. **화면 맵 전체 관점 슬라이드**: 여러 화면을 나란히 배치해 흐름·리듬·재사용 문제를 한눈에 비교
+3. **오늘 챙길 키워드 3개 슬라이드**: 제작자의 프로덕트 안목을 키우는 핵심 키워드 정리
+4. **토큰 총 소모량 · 원인 · 스크립트화 후보 슬라이드**: 이번 작업에서 든 총 토큰(실측/비노출), 원인, 반복 작업 스크립트화 후보를 영상 안에 항상 포함
