@@ -43,9 +43,35 @@ def verdict(entry, pixels, requested, actual):
     return (1 if status == "issue" else 0), summary
 
 
+def verify_blank_context(report, folder):
+    if report.get("target") != "screen" and "blank_context_review" not in report:
+        return None
+    meta = report.get("blank_context_review")
+    if not isinstance(meta, dict):
+        report["blank_context_verified"] = False
+        return "**빈 컨텍스트 미검증** · 격리된 리뷰어 증적(blank_context_review)이 없습니다."
+    reviewer = str(meta.get("reviewer_id") or "").strip()
+    raw_name = str(meta.get("raw_report_path") or "").strip()
+    raw_path = (folder / raw_name).resolve() if raw_name else None
+    valid = (
+        meta.get("isolated") is True
+        and bool(reviewer)
+        and raw_path is not None
+        and raw_path.parent == folder.resolve()
+        and raw_path.is_file()
+        and raw_path.stat().st_size > 0
+    )
+    report["blank_context_verified"] = valid
+    if not valid:
+        return "**빈 컨텍스트 미검증** · 격리된 리뷰어 증적(blank_context_review)이 없습니다."
+    return f"- 빈 컨텍스트 리뷰 · 검증 완료 (격리 리뷰어: `{reviewer}`, 원문: [{raw_name}]({quote(raw_name)}))"
+
+
 def finish(report, folder):
     labels = {0: "깨짐을 찾지 못함", 1: "깨짐 확인", 2: "미검증"}
     lines = ["# 검증맨 결과", "", f"화면 · {report.get('expected_url') or report.get('url') or '기록 없음'}"]
+    if blank_line := verify_blank_context(report, folder):
+        lines.append(blank_line)
     if report.get("restore_error"):
         lines.append(f"브라우저 크기 복원 · {report['restore_error']}")
     for entry in report["captures"]:

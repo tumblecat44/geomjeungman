@@ -12,7 +12,7 @@ description: 웹 페이지나 모바일/데스크톱 앱 화면을 캡처해 반
 1. **반응형 및 배치 안정성**: 텍스트, 이미지, 버튼 같은 요소가 잘리거나 겹치지 않는지 실측값과 스크린샷으로 확인한다.
 2. **UI/UX 완성도와 직관성**: `references/ux-criteria.md`를 기준으로 사용자가 '생각'하거나 눌러봐야 알 것 같이 '예측'해야 하는 UI, 계급도 하위(Plain Text)로 때운 표현, 흐름 어긋남, AI Slop, 화면 맵 전체의 억지 비주얼 재사용을 잡아낸다.
 
-검사는 웹 URL 하나, 앱 화면 하나, 또는 온보딩·예약처럼 이어지는 **여러 화면 묶음(화면 맵)**을 대상으로 삼을 수 있다. 리뷰어 에이전트는 반드시 구현 대화 맥락이 분리된 새(빈) 컨텍스트에서 스크린샷과 화면 맵만 보고 판정한다.
+검사는 웹 URL 하나, 앱 화면 하나, 또는 온보딩·예약처럼 이어지는 **여러 화면 묶음(화면 맵)**을 대상으로 삼을 수 있다. **구현(수정)을 지시하거나 코드를 만진 메인 에이전트가 자기 화면을 직접 리뷰하고 `clear`를 찍는 것은 금지한다.** 반드시 구현 대화 맥락이 0인 새 서브에이전트(`invoke_subagent`)에게 스크린샷 경로와 `references/ux-criteria.md`만 넘겨 판정받고, 그 원문을 `$RESULT_DIR/blank-context-review.md`에 저장한 뒤 `report.json`의 `blank_context_review` 블록(`reviewer_id`, `isolated: true`, `raw_report_path: "blank-context-review.md"`)을 기록해 `finish.py`로 검증 증적을 남긴다.
 
 ## 1. 검사할 화면을 정한다
 

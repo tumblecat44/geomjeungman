@@ -88,6 +88,30 @@ class VerificationTest(unittest.TestCase):
         self.assertEqual(self.report["stage"], "capturing")
         self.assertEqual([entry["verdict"] for entry in self.report["captures"]], [2, 2])
 
+    def test_screen_report_requires_blank_context_evidence(self):
+        screen_report = {
+            "target": "screen",
+            "stage": "awaiting_review",
+            "captures": [{
+                "requested": [390, 900], "screen": [390, 900], "screenshot": str(self.image),
+                "status": "captured", "layout": {"page_overflow_px": 0, "text": []}, "issues": [],
+                "review": {"status": "clear", "summary": "확인했습니다."},
+            }],
+        }
+        missing = finish(screen_report, self.folder)
+        self.assertFalse(screen_report["blank_context_verified"])
+        self.assertIn("빈 컨텍스트 미검증", missing)
+
+        (self.folder / "blank-context-review.md").write_text("결함 없음", encoding="utf-8")
+        screen_report["blank_context_review"] = {
+            "reviewer_id": "subagent-123",
+            "isolated": True,
+            "raw_report_path": "blank-context-review.md",
+        }
+        verified = finish(screen_report, self.folder)
+        self.assertTrue(screen_report["blank_context_verified"])
+        self.assertIn("빈 컨텍스트 리뷰 · 검증 완료", verified)
+
 
 if __name__ == "__main__":
     unittest.main()
